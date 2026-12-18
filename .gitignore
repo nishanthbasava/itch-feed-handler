@@ -1,0 +1,12 @@
+# Build output (ours and CLion's)
+build/
+build-*/
+cmake-build-*/
+
+# IDE settings
+.idea/
+
+# Market data files are multi-gigabyte; never commit them
+data/
+
+.DS_Store
