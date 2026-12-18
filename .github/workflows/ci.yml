@@ -1,0 +1,27 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# A newer push to the same branch cancels the run that is still in progress.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: ${{ matrix.preset }} / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      # Let the other combinations finish so one failure doesn't hide another.
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]   # GCC and Apple Clang
+        preset: [release, debug, tsan]
+    steps:
+      - uses: actions/checkout@v4
+
+      # Each workflow preset configures, builds, and runs the tests.
+      - run: cmake --workflow --preset ${{ matrix.preset }}
