@@ -3,6 +3,7 @@ include(GoogleTest)
 # One test binary; later commits add their test files to this list.
 add_executable(itchbook_tests
   smoke_test.cpp
+  endian_test.cpp
 )
 target_link_libraries(itchbook_tests PRIVATE itchbook GTest::gtest_main)
 
