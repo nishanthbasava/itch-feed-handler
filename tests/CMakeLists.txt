@@ -7,6 +7,7 @@ add_executable(itchbook_tests
   messages_test.cpp
   parser_test.cpp
   file_reader_test.cpp
+  order_book_test.cpp
 )
 target_link_libraries(itchbook_tests PRIVATE itchbook GTest::gtest_main)
 
