@@ -17,6 +17,7 @@
 
 #include <cstdint>
 
+#include "itchbook/directory.hpp"
 #include "itchbook/messages.hpp"
 #include "itchbook/order_book.hpp"
 
@@ -51,6 +52,9 @@ struct BuildStats {
 
 class BookBuilder {
  public:
+  // Directory entries name locates; they change no book and count as nothing.
+  void on_stock_directory(const StockDirectory& e) { directory_.add(e); }
+
   void on_add(const AddOrder& e) {
     const bool ok = market_.add(e.order_id, Order{e.price, e.shares, e.locate, e.side});
     ++(ok ? stats_.adds : stats_.duplicate_adds);
@@ -108,10 +112,12 @@ class BookBuilder {
   }
 
   const Market& market() const noexcept { return market_; }
+  const Directory& directory() const noexcept { return directory_; }
   const BuildStats& stats() const noexcept { return stats_; }
 
  private:
   Market market_;
+  Directory directory_;
   BuildStats stats_;
 };
 

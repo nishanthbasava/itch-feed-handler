@@ -53,6 +53,7 @@ int main(int argc, char** argv) {
     row("bytes               ", file.bytes().size());
     row("messages            ", read.messages);
     row("unparsed            ", read.unparsed);
+    row("stocks              ", builder.directory().size());
     std::cout << "applied to the book\n";
     row("adds                ", s.adds);
     row("executions          ", s.executions);

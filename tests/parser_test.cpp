@@ -4,6 +4,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <string_view>
 #include <vector>
 
 using namespace itchbook;
@@ -42,6 +43,7 @@ class Wire {
 // Remembers the last event of each kind and how many calls it received.
 struct Recorder {
   int calls = 0;
+  StockDirectory directory{};
   AddOrder add{};
   OrderExecuted executed{};
   OrderExecutedWithPrice executed_with_price{};
@@ -49,6 +51,7 @@ struct Recorder {
   OrderDelete del{};
   OrderReplace replace{};
 
+  void on_stock_directory(const StockDirectory& e) { ++calls; directory = e; }
   void on_add(const AddOrder& e) { ++calls; add = e; }
   void on_executed(const OrderExecuted& e) { ++calls; executed = e; }
   void on_executed_with_price(const OrderExecutedWithPrice& e) { ++calls; executed_with_price = e; }
@@ -168,6 +171,23 @@ TEST(Parser, OrderReplace) {
   EXPECT_EQ(r.replace.shares, 500u);
   EXPECT_EQ(r.replace.price, 2'000'000u);
   EXPECT_EQ(r.replace.locate, 7);
+}
+
+TEST(Parser, StockDirectory) {
+  Wire w;
+  w.header('R', 42, kTs);
+  for (char c : {'A', 'A', 'P', 'L', ' ', ' ', ' ', ' '}) w.ch(c);
+  w.pad(2);        // market category, financial status
+  w.be(100, 4);    // round lot size
+  w.pad(14);       // the rest of the entry, unused
+  ASSERT_EQ(w.size(), 39u);
+  Recorder r;
+  EXPECT_EQ(parse_message(w.data(), w.size(), r), 39u);
+  EXPECT_EQ(r.calls, 1);
+  EXPECT_EQ(r.directory.timestamp, kTs);
+  EXPECT_EQ(r.directory.locate, 42);
+  EXPECT_EQ(std::string_view(r.directory.stock.data(), 8), "AAPL    ");
+  EXPECT_EQ(r.directory.round_lot_size, 100u);
 }
 
 // A system event is a real message, so its length is returned and the caller

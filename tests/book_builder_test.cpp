@@ -4,6 +4,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <string_view>
 #include <vector>
 
 #include "itchbook/file_reader.hpp"
@@ -22,6 +23,18 @@ constexpr Price kP102 = 102'0000;
 // exercise the whole path: framing -> parser -> builder -> book.
 class Feed {
  public:
+  Feed& directory(std::uint16_t locate, std::string_view ticker) {
+    start(39, 'R', locate);
+    for (std::size_t i = 0; i < 8; ++i) {
+      bytes_.push_back(static_cast<std::uint8_t>(i < ticker.size() ? ticker[i] : ' '));
+    }
+    bytes_.push_back('Q');  // market category
+    bytes_.push_back('N');  // financial status
+    be(100, 4);             // round lot size
+    for (int i = 0; i < 14; ++i) bytes_.push_back(0);  // the rest, unused
+    return *this;
+  }
+
   Feed& add(std::uint64_t id, char side, std::uint32_t shares, std::uint32_t price,
             std::uint16_t locate = 1) {
     start(36, 'A', locate);
@@ -103,6 +116,21 @@ class Feed {
 };
 
 }  // namespace
+
+TEST(BookBuilder, StockDirectoryNamesTheLocates) {
+  const BookBuilder b = Feed()
+                            .directory(1, "AAPL")
+                            .directory(7, "ZVZZT")
+                            .add(1, 'B', 100, kP100)
+                            .run();
+
+  EXPECT_EQ(b.directory().ticker(1), "AAPL");
+  EXPECT_EQ(b.directory().locate("ZVZZT"), 7);
+  EXPECT_EQ(b.directory().size(), 2u);
+  // Directory entries are bookkeeping, not book events.
+  EXPECT_EQ(b.stats().applied(), 1u);
+  EXPECT_EQ(b.stats().rejected(), 0u);
+}
 
 TEST(BookBuilder, AddsBuildBothSidesOfTheBook) {
   const BookBuilder b = Feed()

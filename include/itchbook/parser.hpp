@@ -7,6 +7,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 
 #include "itchbook/endian.hpp"
 #include "itchbook/messages.hpp"
@@ -32,6 +33,10 @@ inline constexpr std::size_t kBody = 11;  // first byte after the header
 //   X    shares (4) @19
 //   D    (nothing)
 //   U    new order id (8) @19 | shares (4) @27 | price (4) @31
+//
+// 'R' is the exception: its body starts with the stock field instead.
+//
+//   R    stock (8) @11 | round lot size (4) @21
 inline constexpr std::size_t kOrderId = kBody;
 
 }  // namespace wire
@@ -44,7 +49,7 @@ inline constexpr std::size_t kOrderId = kBody;
 // fewer than a full message's bytes are available. The caller must treat 0
 // as "stop": there is no way to find the next message boundary.
 //
-// Message types that do not change the book (system events, trades, and so
+// Message types the handler has no method for (system events, trades, and so
 // on) are recognised and skipped: their length is returned but no handler
 // method runs.
 //
@@ -54,6 +59,7 @@ inline constexpr std::size_t kOrderId = kBody;
 // on the hottest path in the program.
 //
 // A handler must provide:
+//   void on_stock_directory(const StockDirectory&);
 //   void on_add(const AddOrder&);
 //   void on_executed(const OrderExecuted&);
 //   void on_executed_with_price(const OrderExecutedWithPrice&);
@@ -131,6 +137,15 @@ std::size_t parse_message(const std::uint8_t* p, std::size_t size, Handler& hand
       e.shares = load_be32(p + 27);
       e.locate = load_be16(p + wire::kLocate);
       handler.on_replace(e);
+      break;
+    }
+    case 'R': {
+      StockDirectory e;
+      e.timestamp = load_be48(p + wire::kTimestamp);
+      std::memcpy(e.stock.data(), p + wire::kBody, e.stock.size());
+      e.round_lot_size = load_be32(p + 21);
+      e.locate = load_be16(p + wire::kLocate);
+      handler.on_stock_directory(e);
       break;
     }
     default:

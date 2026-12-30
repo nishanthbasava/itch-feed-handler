@@ -24,6 +24,7 @@ static_assert(sizeof(OrderExecutedWithPrice) == 32);  // 8+8+4+4+2+1, +5
 static_assert(sizeof(OrderCancel) == 24);             // 8+8+4+2, +2
 static_assert(sizeof(OrderDelete) == 24);             // 8+8+2, +6
 static_assert(sizeof(OrderReplace) == 40);            // 8+8+8+4+4+2, +6
+static_assert(sizeof(StockDirectory) == 24);          // 8+8+4+2, +2
 static_assert(alignof(AddOrder) == 8);
 
 // Trivially copyable means "safe to copy as raw bytes", which is what lets

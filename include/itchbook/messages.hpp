@@ -5,6 +5,7 @@
 // wire layout: the parser fills them in field by field.
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 
@@ -61,6 +62,15 @@ constexpr std::size_t message_length(char type) noexcept {
 
 // The events that change the book. Members are ordered widest first so the
 // compiler inserts no padding between them (see the size checks in the tests).
+
+// 'R': one entry of the day's stock directory, sent for every stock before
+// the market opens. It names the locate code all later messages use.
+struct StockDirectory {
+  Timestamp timestamp;
+  std::array<char, 8> stock;  // the ticker, left-justified, space-padded
+  Quantity round_lot_size;
+  StockLocate locate;
+};
 
 // 'A' and 'F': a new order rests on the book.
 struct AddOrder {

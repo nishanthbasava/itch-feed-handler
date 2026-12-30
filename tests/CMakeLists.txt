@@ -7,6 +7,7 @@ add_executable(itchbook_tests
   messages_test.cpp
   parser_test.cpp
   file_reader_test.cpp
+  directory_test.cpp
   order_book_test.cpp
   book_builder_test.cpp
 )
