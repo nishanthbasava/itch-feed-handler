@@ -6,7 +6,8 @@ cmake-build-*/
 # IDE settings
 .idea/
 
-# Market data files are multi-gigabyte; never commit them
-data/
+# Market data files are multi-gigabyte; never commit them. Only the top-level
+# directory: tests/data/ holds the small generated capture CI replays.
+/data/
 
 .DS_Store

@@ -25,3 +25,7 @@ jobs:
 
       # Each workflow preset configures, builds, and runs the tests.
       - run: cmake --workflow --preset ${{ matrix.preset }}
+
+      # End-to-end: replay the checked-in sample capture through the framing,
+      # parser, and book. Exits non-zero if any event cannot be applied.
+      - run: ./build/${{ matrix.preset }}/itch_replay tests/data/sample.itch50

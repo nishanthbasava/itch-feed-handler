@@ -33,5 +33,10 @@ FetchContent_Declare(
 set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
 FetchContent_MakeAvailable(googletest)
 
+# Command-line programs. Built by every preset, so CI compiles them with the
+# same warnings and sanitizers as the tests.
+add_executable(itch_replay apps/replay.cpp)
+target_link_libraries(itch_replay PRIVATE itchbook)
+
 enable_testing()
 add_subdirectory(tests)
