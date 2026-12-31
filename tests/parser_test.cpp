@@ -43,7 +43,9 @@ class Wire {
 // Remembers the last event of each kind and how many calls it received.
 struct Recorder {
   int calls = 0;
+  SystemEvent system_event{};
   StockDirectory directory{};
+  TradingAction trading_action{};
   AddOrder add{};
   OrderExecuted executed{};
   OrderExecutedWithPrice executed_with_price{};
@@ -51,7 +53,9 @@ struct Recorder {
   OrderDelete del{};
   OrderReplace replace{};
 
+  void on_system_event(const SystemEvent& e) { ++calls; system_event = e; }
   void on_stock_directory(const StockDirectory& e) { ++calls; directory = e; }
+  void on_trading_action(const TradingAction& e) { ++calls; trading_action = e; }
   void on_add(const AddOrder& e) { ++calls; add = e; }
   void on_executed(const OrderExecuted& e) { ++calls; executed = e; }
   void on_executed_with_price(const OrderExecutedWithPrice& e) { ++calls; executed_with_price = e; }
@@ -173,6 +177,32 @@ TEST(Parser, OrderReplace) {
   EXPECT_EQ(r.replace.locate, 7);
 }
 
+TEST(Parser, SystemEvent) {
+  Wire w;
+  w.header('S', 0, kTs).ch('Q');
+  ASSERT_EQ(w.size(), 12u);
+  Recorder r;
+  EXPECT_EQ(parse_message(w.data(), w.size(), r), 12u);
+  EXPECT_EQ(r.calls, 1);
+  EXPECT_EQ(r.system_event.timestamp, kTs);
+  EXPECT_EQ(r.system_event.code, SystemEventCode::StartOfMarketHours);
+}
+
+TEST(Parser, TradingAction) {
+  Wire w;
+  w.header('H', 42, kTs);
+  w.pad(8);      // stock symbol, unused: the locate identifies the stock
+  w.ch('H');     // halted
+  w.pad(5);      // reserved byte and the reason code
+  ASSERT_EQ(w.size(), 25u);
+  Recorder r;
+  EXPECT_EQ(parse_message(w.data(), w.size(), r), 25u);
+  EXPECT_EQ(r.calls, 1);
+  EXPECT_EQ(r.trading_action.timestamp, kTs);
+  EXPECT_EQ(r.trading_action.locate, 42);
+  EXPECT_EQ(r.trading_action.state, TradingState::Halted);
+}
+
 TEST(Parser, StockDirectory) {
   Wire w;
   w.header('R', 42, kTs);
@@ -190,14 +220,14 @@ TEST(Parser, StockDirectory) {
   EXPECT_EQ(r.directory.round_lot_size, 100u);
 }
 
-// A system event is a real message, so its length is returned and the caller
-// can step over it, but it does not touch the book.
+// A Reg SHO restriction is a real message, so its length is returned and the
+// caller can step over it, but the handler has no method for it.
 TEST(Parser, IgnoredTypeIsSkippedWithoutCallingHandler) {
   Wire w;
-  w.header('S', 0, kTs).ch('O');
-  ASSERT_EQ(w.size(), 12u);
+  w.header('Y', 0, kTs).pad(9);
+  ASSERT_EQ(w.size(), 20u);
   Recorder r;
-  EXPECT_EQ(parse_message(w.data(), w.size(), r), 12u);
+  EXPECT_EQ(parse_message(w.data(), w.size(), r), 20u);
   EXPECT_EQ(r.calls, 0);
 }
 

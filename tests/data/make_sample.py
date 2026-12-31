@@ -4,10 +4,10 @@
 The real test is a full trading day from emi.nasdaq.com, which is gigabytes
 and cannot live in the repository. This file is the stand-in: a few hundred
 messages in the same framing (2-byte big-endian length before each message)
-covering every message type the book applies (A F E C X D U), the types it
-deliberately skips (S R P Q), and the awkward cases — executions that empty
-an order, replaces of replaces, odd lots, and ids that stay live at the
-close. itch_replay must exit 0 on it.
+covering every message type the parser decodes (S R H A F E C X D U), the
+types it deliberately skips (P Q), and the awkward cases — executions that
+empty an order, replaces of replaces, a mid-session halt, odd lots, and ids
+that stay live at the close. itch_replay must exit 0 on it.
 
 Deterministic on purpose: a fixed seed, so regenerating the file produces
 identical bytes and an accidental regeneration never shows up as a diff.
@@ -45,6 +45,16 @@ def stock_field(ticker: bytes) -> bytes:
 
 def system_event(code: bytes) -> None:
     emit(header(b"S", 0) + code)
+
+
+def trading_action(locate: int, ticker: bytes, state: bytes) -> None:
+    emit(
+        header(b"H", locate)
+        + stock_field(ticker)
+        + state
+        + b" "       # reserved
+        + b"    "    # reason
+    )
 
 
 def stock_directory(locate: int, ticker: bytes) -> None:
@@ -177,6 +187,8 @@ def cross(locate: int, ticker: bytes) -> None:
 system_event(b"O")  # start of messages
 for locate, ticker in STOCKS:
     stock_directory(locate, ticker)
+for locate, ticker in STOCKS:
+    trading_action(locate, ticker, b"T")
 system_event(b"S")  # start of system hours
 
 for locate, ticker in STOCKS:  # pre-open book building, then the opening cross
@@ -185,7 +197,10 @@ for locate, ticker in STOCKS:  # pre-open book building, then the opening cross
     cross(locate, ticker)
 system_event(b"Q")  # start of market hours
 
-for _ in range(300):  # continuous trading
+for i in range(300):  # continuous trading
+    if i == 150:  # a volatility halt and its resumption, mid-session
+        trading_action(*STOCKS[2], b"H")
+        trading_action(*STOCKS[2], b"T")
     locate, ticker = rng.choice(STOCKS)
     action = rng.random()
     if action < 0.35 or not live:

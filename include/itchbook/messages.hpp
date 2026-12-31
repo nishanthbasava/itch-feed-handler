@@ -29,6 +29,26 @@ constexpr double to_dollars(Price p) noexcept {
 // The underlying values are the characters ITCH puts on the wire.
 enum class Side : std::uint8_t { Buy = 'B', Sell = 'S' };
 
+// The day's session milestones, in the order they arrive.
+enum class SystemEventCode : std::uint8_t {
+  StartOfMessages = 'O',  // nothing precedes this
+  StartOfSystemHours = 'S',
+  StartOfMarketHours = 'Q',
+  EndOfMarketHours = 'M',
+  EndOfSystemHours = 'E',
+  EndOfMessages = 'C',  // nothing follows this
+};
+
+// Whether a stock may trade right now. Unknown is ours, not the wire's: it
+// means no trading action has been seen for the stock yet.
+enum class TradingState : std::uint8_t {
+  Unknown = 0,
+  Halted = 'H',
+  Paused = 'P',
+  QuotationOnly = 'Q',
+  Trading = 'T',
+};
+
 // Total size in bytes of a message of the given type, including the 1-byte
 // type itself. Returns 0 for a type this spec version does not define.
 constexpr std::size_t message_length(char type) noexcept {
@@ -62,6 +82,20 @@ constexpr std::size_t message_length(char type) noexcept {
 
 // The events that change the book. Members are ordered widest first so the
 // compiler inserts no padding between them (see the size checks in the tests).
+
+// 'S': one of the six session milestones happened.
+struct SystemEvent {
+  Timestamp timestamp;
+  SystemEventCode code;
+};
+
+// 'H': a stock's trading state changed, for example a volatility halt and
+// the resumption after it.
+struct TradingAction {
+  Timestamp timestamp;
+  StockLocate locate;
+  TradingState state;
+};
 
 // 'R': one entry of the day's stock directory, sent for every stock before
 // the market opens. It names the locate code all later messages use.

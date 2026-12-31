@@ -1,6 +1,6 @@
 // Applies decoded ITCH events to a Market.
 //
-// This is the handler the parser calls: it has the six on_* methods and turns
+// This is the handler the parser calls: it has the on_* methods and turns
 // each event into one or two Market operations. It is the only place that
 // knows what an ITCH event *means* for the book:
 //
@@ -15,7 +15,9 @@
 // which is what the replay check asserts.
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
+#include <vector>
 
 #include "itchbook/directory.hpp"
 #include "itchbook/messages.hpp"
@@ -52,8 +54,20 @@ struct BuildStats {
 
 class BookBuilder {
  public:
-  // Directory entries name locates; they change no book and count as nothing.
+  // The administrative messages change no book and count as nothing; the
+  // builder just remembers what they said.
+
+  void on_system_event(const SystemEvent& e) { system_events_.push_back(e); }
+
+  // Directory entries name locates.
   void on_stock_directory(const StockDirectory& e) { directory_.add(e); }
+
+  void on_trading_action(const TradingAction& e) {
+    if (e.locate >= trading_states_.size()) {
+      trading_states_.resize(std::size_t{e.locate} + 1, TradingState::Unknown);
+    }
+    trading_states_[e.locate] = e.state;
+  }
 
   void on_add(const AddOrder& e) {
     const bool ok = market_.add(e.order_id, Order{e.price, e.shares, e.locate, e.side});
@@ -115,10 +129,22 @@ class BookBuilder {
   const Directory& directory() const noexcept { return directory_; }
   const BuildStats& stats() const noexcept { return stats_; }
 
+  // The session milestones seen so far, in arrival order. A complete day has
+  // all six, from StartOfMessages to EndOfMessages.
+  const std::vector<SystemEvent>& system_events() const noexcept { return system_events_; }
+
+  // Whether this stock may trade right now. Unknown until the day's first
+  // trading action for it, which the exchange sends before the open.
+  TradingState trading_state(StockLocate locate) const {
+    return locate < trading_states_.size() ? trading_states_[locate] : TradingState::Unknown;
+  }
+
  private:
   Market market_;
   Directory directory_;
   BuildStats stats_;
+  std::vector<SystemEvent> system_events_;
+  std::vector<TradingState> trading_states_;  // indexed by locate, like Market's books
 };
 
 }  // namespace itchbook

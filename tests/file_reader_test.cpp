@@ -42,7 +42,9 @@ void frame(Bytes& file, const Bytes& message) {
 
 struct Recorder {
   std::vector<std::uint64_t> deleted;
+  void on_system_event(const SystemEvent&) {}
   void on_stock_directory(const StockDirectory&) {}
+  void on_trading_action(const TradingAction&) {}
   void on_add(const AddOrder&) {}
   void on_executed(const OrderExecuted&) {}
   void on_executed_with_price(const OrderExecutedWithPrice&) {}

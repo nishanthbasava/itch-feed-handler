@@ -23,6 +23,20 @@ constexpr Price kP102 = 102'0000;
 // exercise the whole path: framing -> parser -> builder -> book.
 class Feed {
  public:
+  Feed& system_event(char code) {
+    start(12, 'S', 0);
+    bytes_.push_back(static_cast<std::uint8_t>(code));
+    return *this;
+  }
+
+  Feed& trading_action(std::uint16_t locate, char state) {
+    start(25, 'H', locate);
+    for (int i = 0; i < 8; ++i) bytes_.push_back(' ');  // stock symbol, unused
+    bytes_.push_back(static_cast<std::uint8_t>(state));
+    for (int i = 0; i < 5; ++i) bytes_.push_back(0);  // reserved, reason
+    return *this;
+  }
+
   Feed& directory(std::uint16_t locate, std::string_view ticker) {
     start(39, 'R', locate);
     for (std::size_t i = 0; i < 8; ++i) {
@@ -116,6 +130,33 @@ class Feed {
 };
 
 }  // namespace
+
+TEST(BookBuilder, SystemEventsAreKeptInArrivalOrder) {
+  const BookBuilder b = Feed()
+                            .system_event('O')
+                            .system_event('S')
+                            .add(1, 'B', 100, kP100)
+                            .system_event('C')
+                            .run();
+
+  ASSERT_EQ(b.system_events().size(), 3u);
+  EXPECT_EQ(b.system_events().front().code, SystemEventCode::StartOfMessages);
+  EXPECT_EQ(b.system_events().back().code, SystemEventCode::EndOfMessages);
+  EXPECT_EQ(b.stats().applied(), 1u);  // milestones are not book events
+}
+
+TEST(BookBuilder, TradingActionsTrackEachStocksLatestState) {
+  const BookBuilder b = Feed()
+                            .trading_action(1, 'T')
+                            .trading_action(7, 'T')
+                            .trading_action(7, 'H')  // a halt mid-session
+                            .run();
+
+  EXPECT_EQ(b.trading_state(1), TradingState::Trading);
+  EXPECT_EQ(b.trading_state(7), TradingState::Halted);
+  EXPECT_EQ(b.trading_state(2), TradingState::Unknown);   // never acted on
+  EXPECT_EQ(b.trading_state(99), TradingState::Unknown);  // never seen at all
+}
 
 TEST(BookBuilder, StockDirectoryNamesTheLocates) {
   const BookBuilder b = Feed()

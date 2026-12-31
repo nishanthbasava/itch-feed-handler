@@ -54,6 +54,7 @@ int main(int argc, char** argv) {
     row("messages            ", read.messages);
     row("unparsed            ", read.unparsed);
     row("stocks              ", builder.directory().size());
+    row("system events       ", builder.system_events().size());
     std::cout << "applied to the book\n";
     row("adds                ", s.adds);
     row("executions          ", s.executions);
@@ -82,6 +83,16 @@ int main(int argc, char** argv) {
     }
     if (s.rejected() != 0) {
       std::cout << "FAIL: " << with_commas(s.rejected()) << " events could not be applied\n";
+      ok = false;
+    }
+    // A whole day runs from the start-of-messages event to end-of-messages.
+    // Anything else is a partial capture, which can replay cleanly and still
+    // not be the file it claims to be.
+    const auto& events = builder.system_events();
+    if (events.empty() ||
+        events.front().code != itchbook::SystemEventCode::StartOfMessages ||
+        events.back().code != itchbook::SystemEventCode::EndOfMessages) {
+      std::cout << "FAIL: the capture is not a whole day (start or end of messages missing)\n";
       ok = false;
     }
     if (ok) std::cout << "OK: every event found its order\n";
