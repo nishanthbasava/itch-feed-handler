@@ -12,6 +12,7 @@
 //
 // Exit status: 0 the file replayed cleanly, 1 a check failed, 2 the file
 // could not be read or the arguments were wrong.
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -46,7 +47,10 @@ int main(int argc, char** argv) {
   try {
     const itchbook::MappedFile file(argv[1]);
     itchbook::BookBuilder builder;
+    const auto start = std::chrono::steady_clock::now();
     const itchbook::ReadStats read = itchbook::for_each_message(file.bytes(), builder);
+    const auto stop = std::chrono::steady_clock::now();
+    const double seconds = std::chrono::duration<double>(stop - start).count();
     const itchbook::BuildStats& s = builder.stats();
 
     std::cout << "file\n";
@@ -69,6 +73,16 @@ int main(int argc, char** argv) {
     row("unknown replaces    ", s.unknown_replaces);
     std::cout << "end of file\n";
     row("orders still live   ", builder.market().order_count());
+    // The whole walk, including the kernel paging the file in: what the clock
+    // says a day takes, not a cache-warm best case. Use the release preset;
+    // sanitized builds measure the sanitizer.
+    if (read.messages != 0 && seconds > 0) {
+      std::cout << "speed\n";
+      row("messages / second   ",
+          static_cast<std::uint64_t>(static_cast<double>(read.messages) / seconds));
+      row("ns / message        ",
+          static_cast<std::uint64_t>(seconds * 1e9 / static_cast<double>(read.messages)));
+    }
 
     // Report every failed check, not just the first.
     bool ok = true;
