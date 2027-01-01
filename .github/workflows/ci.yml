@@ -29,3 +29,21 @@ jobs:
       # End-to-end: replay the checked-in sample capture through the framing,
       # parser, and book. Exits non-zero if any event cannot be applied.
       - run: ./build/${{ matrix.preset }}/itch_replay tests/data/sample.itch50
+
+  # A short fuzz burst through the framing walk, parser, and book, seeded
+  # with the sample capture. Its own job because it needs clang for libFuzzer
+  # (the test matrix uses each OS's default compiler) and the debug preset's
+  # ASan+UBSan to turn a bad read into a reported crash.
+  fuzz:
+    name: fuzz / ubuntu-latest
+    runs-on: ubuntu-latest
+    env:
+      CC: clang
+      CXX: clang++
+    steps:
+      - uses: actions/checkout@v4
+      - run: cmake --preset debug
+      - run: cmake --build --preset debug --target itch_fuzz
+      - run: |
+          mkdir corpus && cp tests/data/sample.itch50 corpus/
+          ./build/debug/itch_fuzz corpus -max_total_time=60 -print_final_stats=1

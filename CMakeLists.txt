@@ -38,5 +38,25 @@ FetchContent_MakeAvailable(googletest)
 add_executable(itch_replay apps/replay.cpp)
 target_link_libraries(itch_replay PRIVATE itchbook)
 
+# The fuzzer needs libFuzzer. Being Clang is not enough: Apple's Command Line
+# Tools are Clang but do not ship the runtime (full Xcode and Linux clang do),
+# so test that a fuzzer actually links. The target picks up whatever
+# sanitizers the preset sets; the debug preset's ASan+UBSan is the combination
+# that turns bad reads into reported crashes, so fuzz under that.
+include(CheckCXXSourceCompiles)
+set(CMAKE_REQUIRED_FLAGS "-fsanitize=fuzzer")
+check_cxx_source_compiles("
+  extern \"C\" int LLVMFuzzerTestOneInput(const unsigned char*, unsigned long) { return 0; }
+" ITCHBOOK_HAS_LIBFUZZER)
+unset(CMAKE_REQUIRED_FLAGS)
+if(ITCHBOOK_HAS_LIBFUZZER)
+  add_executable(itch_fuzz fuzz/feed_fuzzer.cpp)
+  target_link_libraries(itch_fuzz PRIVATE itchbook)
+  target_compile_options(itch_fuzz PRIVATE -fsanitize=fuzzer)
+  target_link_options(itch_fuzz PRIVATE -fsanitize=fuzzer)
+else()
+  message(STATUS "No libFuzzer runtime; skipping the itch_fuzz target")
+endif()
+
 enable_testing()
 add_subdirectory(tests)
