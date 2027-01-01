@@ -114,7 +114,9 @@ TEST(OrderMap, MatchesAReferenceMapThroughRandomChurn) {
         const Order* found = m.find(id);
         const auto it = reference.find(id);
         ASSERT_EQ(found == nullptr, it == reference.end());
-        if (found != nullptr) ASSERT_EQ(found->price, it->second);
+        if (found != nullptr) {
+          ASSERT_EQ(found->price, it->second);
+        }
         break;
       }
     }
