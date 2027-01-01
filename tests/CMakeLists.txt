@@ -16,6 +16,7 @@ add_executable(itchbook_tests
   bars_test.cpp
   bars_file_test.cpp
   strategy_test.cpp
+  sweep_test.cpp
 )
 target_link_libraries(itchbook_tests PRIVATE itchbook GTest::gtest_main)
 

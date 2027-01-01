@@ -41,6 +41,9 @@ target_link_libraries(itch_replay PRIVATE itchbook)
 add_executable(itch_bars apps/itch_bars.cpp)
 target_link_libraries(itch_bars PRIVATE itchbook)
 
+add_executable(backtest apps/backtest.cpp)
+target_link_libraries(backtest PRIVATE itchbook)
+
 # The fuzzer needs libFuzzer. Being Clang is not enough: Apple's Command Line
 # Tools are Clang but do not ship the runtime (full Xcode and Linux clang do),
 # so test that a fuzzer actually links. The target picks up whatever
