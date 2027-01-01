@@ -13,10 +13,10 @@
 // remember the rest ourselves. That memory is Market's order map; OrderBook
 // only ever sees "N shares arrived at / left this price".
 //
-// The containers are the simple ones (std::unordered_map, std::map). They
-// allocate a node per entry and chase pointers, which is slow, but they are
-// obviously correct. A later pass replaces them behind the same interface,
-// with these tests as the safety net.
+// The price levels still use std::map, which allocates a node per level and
+// chases pointers. A later pass replaces it behind the same interface, with
+// these tests as the safety net; the order map has already had that pass
+// (see order_map.hpp).
 #pragma once
 
 #include <cstddef>
@@ -24,10 +24,10 @@
 #include <functional>
 #include <map>
 #include <optional>
-#include <unordered_map>
 #include <vector>
 
 #include "itchbook/messages.hpp"
+#include "itchbook/order_map.hpp"
 
 namespace itchbook {
 
@@ -157,15 +157,6 @@ class OrderBook {
   Asks asks_;
 };
 
-// What we remember about a live order. Widest members first: 12 bytes, no
-// padding.
-struct Order {
-  Price price;
-  Quantity shares;  // shares still resting, not the original size
-  StockLocate locate;
-  Side side;
-};
-
 // Every live order in the market, and the book of every stock.
 //
 // One order map for the whole market, not one per stock, because order ids
@@ -176,7 +167,7 @@ class Market {
   // A new order rests on its stock's book. Returns false, and changes
   // nothing, if the id is already live.
   bool add(OrderId id, const Order& order) {
-    if (!orders_.try_emplace(id, order).second) return false;
+    if (!orders_.insert(id, order)) return false;
     book_for(order.locate).add(order.side, order.price, order.shares);
     return true;
   }
@@ -184,37 +175,32 @@ class Market {
   // Takes `shares` off a live order. If that is all it has left (or more),
   // the order is removed. Returns false if the id is not live.
   bool reduce(OrderId id, Quantity shares) {
-    const auto it = orders_.find(id);
-    if (it == orders_.end()) return false;
+    Order* o = orders_.find(id);
+    if (o == nullptr) return false;
 
-    Order& o = it->second;
-    if (shares >= o.shares) {
-      books_[o.locate].remove(o.side, o.price, o.shares);
-      orders_.erase(it);
+    if (shares >= o->shares) {
+      books_[o->locate].remove(o->side, o->price, o->shares);
+      orders_.erase(o);
     } else {
-      books_[o.locate].reduce(o.side, o.price, shares);
-      o.shares -= shares;
+      books_[o->locate].reduce(o->side, o->price, shares);
+      o->shares -= shares;
     }
     return true;
   }
 
   // Removes a live order entirely. Returns false if the id is not live.
   bool remove(OrderId id) {
-    const auto it = orders_.find(id);
-    if (it == orders_.end()) return false;
+    Order* o = orders_.find(id);
+    if (o == nullptr) return false;
 
-    const Order& o = it->second;
-    books_[o.locate].remove(o.side, o.price, o.shares);
-    orders_.erase(it);
+    books_[o->locate].remove(o->side, o->price, o->shares);
+    orders_.erase(o);
     return true;
   }
 
   // The live order with this id, or nullptr. The pointer is invalidated by
   // the next call that changes the market.
-  const Order* find(OrderId id) const {
-    const auto it = orders_.find(id);
-    return it == orders_.end() ? nullptr : &it->second;
-  }
+  const Order* find(OrderId id) const { return orders_.find(id); }
 
   // The book for a stock. A stock that has never had an order has an empty
   // book, so callers need no special case for it.
@@ -231,7 +217,7 @@ class Market {
     return books_[locate];
   }
 
-  std::unordered_map<OrderId, Order> orders_;
+  OrderMap orders_;
   // Indexed directly by stock locate. Locates are small consecutive integers
   // (about 9,000 stocks), so a vector lookup beats hashing.
   std::vector<OrderBook> books_;
