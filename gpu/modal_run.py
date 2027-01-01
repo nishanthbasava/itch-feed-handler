@@ -24,7 +24,10 @@ app = modal.App("itch-backtest")
 
 image = (
     modal.Image.from_registry("nvidia/cuda:12.4.1-devel-ubuntu22.04", add_python="3.11")
-    .apt_install("cmake", "g++", "git")
+    .apt_install("g++", "git")
+    # Ubuntu 22.04's apt cmake is 3.22; the repo needs >= 3.25. The pip
+    # wheel is current and lands on PATH.
+    .pip_install("cmake>=3.25")
     .add_local_dir(
         ".",
         remote_path="/repo",
