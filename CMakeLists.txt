@@ -12,9 +12,13 @@ if(NOT CMAKE_BUILD_TYPE)
 endif()
 
 # Our warning flags live on a target instead of being global, so they apply
-# to our code but not to third-party code such as GoogleTest.
+# to our code but not to third-party code such as GoogleTest. They are
+# C++-only: nvcc does not take -Wall itself, so CUDA files hand the same
+# flags to their host compiler instead.
 add_library(itchbook_warnings INTERFACE)
-target_compile_options(itchbook_warnings INTERFACE -Wall -Wextra -Werror)
+target_compile_options(itchbook_warnings INTERFACE
+  $<$<COMPILE_LANGUAGE:CXX>:-Wall;-Wextra;-Werror>
+  $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=-Wall,-Wextra,-Werror>)
 
 # The library itself is header-only for now: "linking" to it just adds
 # include/ to the include path, so code writes #include "itchbook/...".
@@ -43,6 +47,31 @@ target_link_libraries(itch_bars PRIVATE itchbook)
 
 add_executable(backtest apps/backtest.cpp)
 target_link_libraries(backtest PRIVATE itchbook)
+
+# The CUDA backtester, wherever nvcc exists: a Linux box with the toolkit,
+# or the Modal image gpu/modal_run.py builds. This Mac has no nvcc and
+# skips it, like the fuzzer; the code still gets compile-checked in CI.
+include(CheckLanguage)
+check_language(CUDA)
+if(CMAKE_CUDA_COMPILER)
+  enable_language(CUDA)
+  set(CMAKE_CUDA_STANDARD 20)
+  set(CMAKE_CUDA_STANDARD_REQUIRED ON)
+  if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
+    # "native" targets whatever GPU the build machine has. CI has none, so
+    # it pins an architecture explicitly (see ci.yml).
+    set(CMAKE_CUDA_ARCHITECTURES native)
+  endif()
+
+  add_library(itchbook_cuda STATIC cuda/sweep_cuda.cu)
+  target_include_directories(itchbook_cuda PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/cuda)
+  target_link_libraries(itchbook_cuda PUBLIC itchbook)
+
+  add_executable(backtest_gpu apps/backtest_gpu.cpp)
+  target_link_libraries(backtest_gpu PRIVATE itchbook itchbook_cuda)
+else()
+  message(STATUS "No CUDA compiler; skipping the GPU backtester")
+endif()
 
 # The fuzzer needs libFuzzer. Being Clang is not enough: Apple's Command Line
 # Tools are Clang but do not ship the runtime (full Xcode and Linux clang do),

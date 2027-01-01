@@ -20,5 +20,11 @@ add_executable(itchbook_tests
 )
 target_link_libraries(itchbook_tests PRIVATE itchbook GTest::gtest_main)
 
+# The GPU-vs-CPU differential test rides along where CUDA is available.
+if(CMAKE_CUDA_COMPILER)
+  target_sources(itchbook_tests PRIVATE sweep_cuda_test.cpp)
+  target_link_libraries(itchbook_tests PRIVATE itchbook_cuda)
+endif()
+
 # Registers each TEST() with CTest individually, so `ctest` lists them by name.
 gtest_discover_tests(itchbook_tests)

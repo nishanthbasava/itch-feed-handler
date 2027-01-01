@@ -39,6 +39,22 @@ jobs:
       # parser, and book. Exits non-zero if any event cannot be applied.
       - run: ./build/${{ matrix.preset }}/itch_replay tests/data/sample.itch50
 
+  # Compiles the CUDA backtester. The runner has no GPU, so this proves
+  # the kernels build warning-free and nothing more; they are *run* on a
+  # Modal T4 (gpu/modal_run.py), whose results go in the README.
+  cuda-build:
+    name: cuda build / ubuntu-latest
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Jimver/cuda-toolkit@v0.2.36
+        with:
+          method: network
+          sub-packages: '["nvcc"]'
+      # No GPU to ask, so "native" cannot work: pin the T4's architecture.
+      - run: cmake -S . -B build/cuda -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES=75
+      - run: cmake --build build/cuda -j4 --target itchbook_cuda backtest_gpu
+
   # A short fuzz burst through the framing walk, parser, and book, seeded
   # with the sample capture. Its own job because it needs clang for libFuzzer
   # (the test matrix uses each OS's default compiler) and the debug preset's
