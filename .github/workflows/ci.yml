@@ -43,14 +43,19 @@ jobs:
   # the kernels build warning-free and nothing more; they are *run* on a
   # Modal T4 (gpu/modal_run.py), whose results go in the README.
   cuda-build:
-    name: cuda build / ubuntu-latest
-    runs-on: ubuntu-latest
+    name: cuda build / ubuntu-24.04
+    # Pinned, not ubuntu-latest: the latest image is Ubuntu 26.04, and
+    # NVIDIA's apt repository has no ubuntu2604 packages yet, so the
+    # toolkit install exits 100 there. The CUDA version is pinned for the
+    # same reason - it must be one the ubuntu2404 repository carries.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: Jimver/cuda-toolkit@v0.2.36
         with:
           method: network
           sub-packages: '["nvcc"]'
+          cuda: '12.6.1'
       # No GPU to ask, so "native" cannot work: pin the T4's architecture.
       - run: cmake -S . -B build/cuda -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES=75
       - run: cmake --build build/cuda -j4 --target itchbook_cuda backtest_gpu
