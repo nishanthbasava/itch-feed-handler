@@ -18,8 +18,17 @@ jobs:
       # Let the other combinations finish so one failure doesn't hide another.
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]   # GCC and Apple Clang
+        # Every preset on Linux GCC, but only one job on macOS: queueing
+        # three at once exceeds the hosted macOS runner capacity and the
+        # extras get cancelled after 15 minutes, never having started.
+        # What macOS is here for - does it build and pass on Apple Clang,
+        # whose libc++ and headers differ - one preset answers, and the
+        # debug preset answers it with ASan+UBSan watching.
+        os: [ubuntu-latest]
         preset: [release, debug, tsan]
+        include:
+          - os: macos-latest
+            preset: debug
     steps:
       - uses: actions/checkout@v4
 
