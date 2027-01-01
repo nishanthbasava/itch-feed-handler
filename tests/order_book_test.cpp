@@ -5,7 +5,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <map>
 #include <optional>
+#include <random>
 #include <type_traits>
 #include <vector>
 
@@ -131,6 +133,61 @@ TEST(OrderBook, TakingFromAPriceWithNoLevelDoesNothing) {
   book.remove(Side::Sell, kP100, 5);
   EXPECT_EQ(book.best_bid(), (Level{kP100, 10, 1}));
   EXPECT_EQ(book.best_ask(), std::nullopt);
+}
+
+// Random churn with std::map as the referee, comparing the full depth of
+// both sides after every step. Prices land on a few dozen levels so the
+// same level is created, emptied, and re-created constantly — the test
+// that breaks the sorted vector if its ordering or insertion point is
+// wrong in any corner.
+TEST(OrderBook, MatchesAReferenceBookThroughRandomChurn) {
+  OrderBook book;
+  struct Totals {
+    std::uint64_t shares = 0;
+    std::uint32_t orders = 0;
+  };
+  std::map<Price, Totals> ref_bids, ref_asks;
+  std::mt19937 rng(20270102);
+
+  for (int step = 0; step < 20'000; ++step) {
+    const Side side = rng() % 2 == 0 ? Side::Buy : Side::Sell;
+    std::map<Price, Totals>& ref = side == Side::Buy ? ref_bids : ref_asks;
+    const Price price = 90'0000 + static_cast<Price>(rng() % 64) * 2500;
+    const Quantity shares = 1 + static_cast<Quantity>(rng() % 500);
+
+    if (rng() % 3 == 0) {
+      book.add(side, price, shares);
+      Totals& t = ref[price];
+      t.shares += shares;
+      ++t.orders;
+    } else {
+      // Sometimes more shares than the level holds, sometimes a price with
+      // no level at all: both must match the reference's outcome too.
+      const bool order_gone = rng() % 2 == 0;
+      if (order_gone) {
+        book.remove(side, price, shares);
+      } else {
+        book.reduce(side, price, shares);
+      }
+      const auto it = ref.find(price);
+      if (it != ref.end()) {
+        Totals& t = it->second;
+        t.shares -= shares < t.shares ? shares : t.shares;
+        if (order_gone && t.orders > 0) --t.orders;
+        if (t.orders == 0 || t.shares == 0) ref.erase(it);
+      }
+    }
+
+    std::vector<Level> want_bids, want_asks;
+    for (auto it = ref_bids.rbegin(); it != ref_bids.rend(); ++it) {
+      want_bids.push_back(Level{it->first, it->second.shares, it->second.orders});
+    }
+    for (const auto& [p, t] : ref_asks) {
+      want_asks.push_back(Level{p, t.shares, t.orders});
+    }
+    ASSERT_EQ(levels(book, Side::Buy), want_bids) << "step " << step;
+    ASSERT_EQ(levels(book, Side::Sell), want_asks) << "step " << step;
+  }
 }
 
 // ---- Market: live orders by id, one book per stock ----

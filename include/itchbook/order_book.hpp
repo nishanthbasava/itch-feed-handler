@@ -13,16 +13,15 @@
 // remember the rest ourselves. That memory is Market's order map; OrderBook
 // only ever sees "N shares arrived at / left this price".
 //
-// The price levels still use std::map, which allocates a node per level and
-// chases pointers. A later pass replaces it behind the same interface, with
-// these tests as the safety net; the order map has already had that pass
-// (see order_map.hpp).
+// Both containers here have had their performance pass: the order map is
+// open addressing (order_map.hpp), and each side's price levels are one
+// sorted vector (see the comment at Levels below).
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
-#include <map>
 #include <optional>
 #include <vector>
 
@@ -55,27 +54,27 @@ class OrderBook {
   // A new order of `shares` rests at `price`.
   void add(Side side, Price price, Quantity shares) {
     if (side == Side::Buy) {
-      add_to(bids_, price, shares);
+      add_to(bids_, price, shares, std::less<Price>{});
     } else {
-      add_to(asks_, price, shares);
+      add_to(asks_, price, shares, std::greater<Price>{});
     }
   }
 
   // An order at `price` lost `shares` but is still resting.
   void reduce(Side side, Price price, Quantity shares) {
     if (side == Side::Buy) {
-      take_from(bids_, price, shares, false);
+      take_from(bids_, price, shares, false, std::less<Price>{});
     } else {
-      take_from(asks_, price, shares, false);
+      take_from(asks_, price, shares, false, std::greater<Price>{});
     }
   }
 
   // An order at `price` left the book, taking its last `shares` with it.
   void remove(Side side, Price price, Quantity shares) {
     if (side == Side::Buy) {
-      take_from(bids_, price, shares, true);
+      take_from(bids_, price, shares, true, std::less<Price>{});
     } else {
-      take_from(asks_, price, shares, true);
+      take_from(asks_, price, shares, true, std::greater<Price>{});
     }
   }
 
@@ -104,57 +103,75 @@ class OrderBook {
   }
 
  private:
-  struct Totals {
-    std::uint64_t shares = 0;
-    std::uint32_t orders = 0;
+  // One stored level: widest member first, 16 bytes exactly, so a cache
+  // line holds four of them.
+  struct Entry {
+    std::uint64_t shares;
+    Price price;
+    std::uint32_t orders;
   };
 
-  // std::map keeps its keys sorted, so begin() is always the best price as
-  // long as each side sorts the right way round: bids descending (the best
-  // bid is the highest), asks ascending (the best ask is the lowest).
-  using Bids = std::map<Price, Totals, std::greater<Price>>;
-  using Asks = std::map<Price, Totals>;
+  // A side's levels in one contiguous sorted vector, with the best price at
+  // the BACK: bids ascending, asks descending. Real flow clusters around
+  // the best price, and at the back of a vector that flow is cheap — a new
+  // best is a push_back, an emptied best a pop_back, and a level near the
+  // best shifts only the few entries behind it. The std::map this replaces
+  // paid a node allocation per level and a pointer chase per step of every
+  // lookup; here a lookup is a binary search over contiguous memory.
+  //
+  // Each side passes `worse`, the order of its vector: "a is further from
+  // the best than b". Bids: std::less (lower buys are worse). Asks:
+  // std::greater (higher sells are worse).
+  using Levels = std::vector<Entry>;
 
-  // Bids and Asks are different types because of the comparator, so the
-  // shared logic is written once as templates.
-  template <typename Levels>
-  static void add_to(Levels& levels, Price price, Quantity shares) {
-    Totals& t = levels[price];  // creates an empty level if this price is new
-    t.shares += shares;
-    ++t.orders;
+  template <typename Worse>
+  static Levels::iterator position_of(Levels& levels, Price price, Worse worse) {
+    return std::lower_bound(
+        levels.begin(), levels.end(), price,
+        [worse](const Entry& e, Price p) { return worse(e.price, p); });
   }
 
-  template <typename Levels>
-  static void take_from(Levels& levels, Price price, Quantity shares, bool order_gone) {
-    const auto it = levels.find(price);
-    if (it == levels.end()) return;
-
-    Totals& t = it->second;
-    t.shares -= shares < t.shares ? shares : t.shares;
-    if (order_gone && t.orders > 0) --t.orders;
-
-    // An empty level must be erased, or begin() would report a best price
-    // that nobody is quoting.
-    if (t.orders == 0 || t.shares == 0) levels.erase(it);
-  }
-
-  template <typename Levels>
-  static std::optional<Level> front_of(const Levels& levels) {
-    if (levels.empty()) return std::nullopt;
-    const auto& [price, t] = *levels.begin();
-    return Level{price, t.shares, t.orders};
-  }
-
-  template <typename Levels, typename Fn>
-  static void walk(const Levels& levels, std::size_t max_levels, Fn& fn) {
-    std::size_t n = 0;
-    for (auto it = levels.begin(); it != levels.end() && n < max_levels; ++it, ++n) {
-      fn(Level{it->first, it->second.shares, it->second.orders});
+  template <typename Worse>
+  static void add_to(Levels& levels, Price price, Quantity shares, Worse worse) {
+    const auto it = position_of(levels, price, worse);
+    if (it != levels.end() && it->price == price) {
+      it->shares += shares;
+      ++it->orders;
+    } else {
+      levels.insert(it, Entry{shares, price, 1});
     }
   }
 
-  Bids bids_;
-  Asks asks_;
+  template <typename Worse>
+  static void take_from(Levels& levels, Price price, Quantity shares, bool order_gone,
+                        Worse worse) {
+    const auto it = position_of(levels, price, worse);
+    if (it == levels.end() || it->price != price) return;
+
+    it->shares -= shares < it->shares ? shares : it->shares;
+    if (order_gone && it->orders > 0) --it->orders;
+
+    // An empty level must be erased, or back() would report a best price
+    // that nobody is quoting.
+    if (it->orders == 0 || it->shares == 0) levels.erase(it);
+  }
+
+  static std::optional<Level> front_of(const Levels& levels) {
+    if (levels.empty()) return std::nullopt;
+    const Entry& e = levels.back();
+    return Level{e.price, e.shares, e.orders};
+  }
+
+  template <typename Fn>
+  static void walk(const Levels& levels, std::size_t max_levels, Fn& fn) {
+    std::size_t n = 0;
+    for (auto it = levels.rbegin(); it != levels.rend() && n < max_levels; ++it, ++n) {
+      fn(Level{it->price, it->shares, it->orders});
+    }
+  }
+
+  Levels bids_;
+  Levels asks_;
 };
 
 // Every live order in the market, and the book of every stock.
