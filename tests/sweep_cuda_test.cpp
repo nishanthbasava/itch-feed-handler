@@ -51,6 +51,20 @@ TEST(SweepCuda, MatchesTheCpuSweepBitForBit) {
   }
 }
 
+// A tiny chunk size forces many ping-pong rounds over a partial last
+// chunk, so the overlap machinery itself is what this test exercises.
+TEST(SweepCuda, ChunkedUploadsChangeNothing) {
+  constexpr std::uint32_t kStocks = 61;
+  constexpr std::uint32_t kBars = 700;
+  const std::vector<Bar> bars = market(kStocks, kBars);
+  const std::vector<StrategyParams> params = expand({{2, 64}, {5, 20}, {0, 5}});
+
+  const GpuSweepReport whole = run_sweep_cuda(bars.data(), kStocks, kBars, params);
+  const GpuSweepReport chunked =
+      run_sweep_cuda(bars.data(), kStocks, kBars, params, /*chunk_stocks=*/16);
+  EXPECT_EQ(whole.results, chunked.results);
+}
+
 TEST(SweepCuda, AnEmptySweepIsEmpty) {
   const std::vector<Bar> bars = market(1, 8);
   EXPECT_TRUE(run_sweep_cuda(bars.data(), 1, 8, {}).results.empty());

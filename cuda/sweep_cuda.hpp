@@ -19,16 +19,25 @@ namespace itchbook {
 
 struct GpuSweepReport {
   std::vector<SweepResult> results;  // stock-major, same layout as run_sweep
-  double upload_s;    // host -> device, the whole day of bars
-  double kernel_s;    // every backtest
+  bool pinned;        // whether the host bars could be page-locked for DMA
+  double pin_s;       // cost of page-locking them
+  double upload_s;    // copy-engine busy time, summed over chunks
+  double kernel_s;    // kernel busy time, summed over chunks
   double download_s;  // device -> host, the results
+  double total_s;     // wall clock, end to end; uploads and kernels overlap,
+                      // so this is less than the busy times' sum
 };
 
 // Runs the whole sweep on the GPU. Throws std::runtime_error on any CUDA
 // failure. Results are bit-identical to run_sweep over the same bars: the
 // kernel calls the same strategy_step the CPU does, on integers.
+//
+// chunk_stocks sets the ping-pong granularity; the default keeps each
+// chunk's upload a few hundred megabytes. Tests pass something tiny to
+// force many chunks over little data.
 GpuSweepReport run_sweep_cuda(const Bar* bars, std::uint32_t stock_count,
                               std::uint32_t bars_per_stock,
-                              std::span<const StrategyParams> params);
+                              std::span<const StrategyParams> params,
+                              std::uint32_t chunk_stocks = 1024);
 
 }  // namespace itchbook

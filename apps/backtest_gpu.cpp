@@ -68,12 +68,17 @@ int main(int argc, char** argv) {
 
     std::cout << with_commas(std::uint64_t{file.stock_count()} * params.size())
               << " backtests of " << with_commas(file.bars_per_stock()) << " bars each\n"
-              << std::fixed << std::setprecision(3)                      //
-              << "upload    " << gpu.upload_s << " s\n"                  //
-              << "kernel    " << gpu.kernel_s << " s  ("                 //
+              << std::fixed << std::setprecision(3)  //
+              << "pin       " << gpu.pin_s << " s"
+              << (gpu.pinned ? "" : "  (pinning refused; copies are pageable)") << '\n'
+              << "upload    " << gpu.upload_s << " s busy, overlapped\n"
+              << "kernel    " << gpu.kernel_s << " s busy, overlapped  ("
               << with_commas(std::uint64_t(bars_per_second(strategy_bars, gpu.kernel_s) / 1e6))
-              << " M strategy-bars/s)\n"                                 //
-              << "download  " << gpu.download_s << " s\n";
+              << " M strategy-bars/s)\n"
+              << "download  " << gpu.download_s << " s\n"
+              << "total     " << gpu.total_s << " s end to end  ("
+              << with_commas(std::uint64_t(bars_per_second(strategy_bars, gpu.total_s) / 1e6))
+              << " M strategy-bars/s)\n";
 
     if (!check) return EXIT_SUCCESS;
 
@@ -87,8 +92,8 @@ int main(int argc, char** argv) {
     std::cout << "cpu       " << cpu_s << " s  ("
               << with_commas(std::uint64_t(bars_per_second(strategy_bars, cpu_s) / 1e6))
               << " M strategy-bars/s, all cores)\n"
-              << "speedup   " << std::setprecision(1) << cpu_s / gpu.kernel_s
-              << "x over the kernel\n";
+              << "speedup   " << std::setprecision(1) << cpu_s / gpu.total_s
+              << "x end to end, " << cpu_s / gpu.kernel_s << "x over the kernel alone\n";
 
     std::uint64_t mismatches = 0;
     for (std::size_t i = 0; i < cpu.size(); ++i) {

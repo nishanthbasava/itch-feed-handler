@@ -7,20 +7,33 @@
 //
 // Every thread of a block walks the SAME bars in lockstep — at each time
 // step the whole warp loads one 16-byte Bar from the same address, which
-// the hardware turns into a single broadcast. That access pattern is why
-// the bar file is stock-major AoS, and why this first version already has
-// a sensible memory story with no shared-memory staging yet (that is the
-// next commit, measured against this one).
+// the hardware turns into a single broadcast. Measured on a T4, that
+// serves bars faster than DRAM could if every thread fetched its own,
+// which is why there is no shared-memory staging here: the first version
+// was profiled, and the bus, not the kernel, was the bottleneck.
+//
+// So the optimization work went to the bus instead. The day of bars is
+// split into chunks and ping-ponged across two device buffers: while the
+// kernel backtests chunk k, the copy engine uploads chunk k+1, and end to
+// end the upload hides behind the compute it feeds — measured on a T4,
+// total time fell from the sum of the two to the larger of the two.
+// Pinning the bars in place is also attempted (cudaHostRegister,
+// read-only, for DMA instead of staged copies), but drivers may refuse
+// file-backed pages — the T4 box did — so it is best effort and the
+// report says which you got. The overlap is what carried the win.
 //
 // The strategy code is the same strategy_step/strategy_close the CPU
 // backtester runs — integer arithmetic, so "same" means bit-identical,
 // and the tests compare the two backtesters result for result.
 #include <cuda_runtime.h>
 
+#include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 #include "sweep_cuda.hpp"
 
@@ -34,7 +47,8 @@ void check(cudaError_t err, const char* what) {
   }
 }
 
-// An RAII device allocation: the GPU analogue of MappedFile's reset().
+// RAII for the four device-side resources this file uses: the GPU
+// analogue of MappedFile's reset().
 template <typename T>
 class DeviceBuffer {
  public:
@@ -53,33 +67,57 @@ class DeviceBuffer {
   std::size_t count_;
 };
 
-// A stopwatch made of CUDA events, so it measures device time, not the
-// host's view of it.
-class GpuTimer {
+class Stream {
  public:
-  GpuTimer() {
-    check(cudaEventCreate(&start_), "cudaEventCreate");
-    check(cudaEventCreate(&stop_), "cudaEventCreate");
-  }
-  ~GpuTimer() {
-    cudaEventDestroy(start_);
-    cudaEventDestroy(stop_);
-  }
-  GpuTimer(const GpuTimer&) = delete;
-  GpuTimer& operator=(const GpuTimer&) = delete;
-
-  void begin() { check(cudaEventRecord(start_), "cudaEventRecord"); }
-  double end() {
-    check(cudaEventRecord(stop_), "cudaEventRecord");
-    check(cudaEventSynchronize(stop_), "cudaEventSynchronize");
-    float ms = 0;
-    check(cudaEventElapsedTime(&ms, start_, stop_), "cudaEventElapsedTime");
-    return ms / 1000.0;
-  }
+  Stream() { check(cudaStreamCreate(&s_), "cudaStreamCreate"); }
+  ~Stream() { cudaStreamDestroy(s_); }
+  Stream(const Stream&) = delete;
+  Stream& operator=(const Stream&) = delete;
+  cudaStream_t get() noexcept { return s_; }
 
  private:
-  cudaEvent_t start_;
-  cudaEvent_t stop_;
+  cudaStream_t s_;
+};
+
+class Event {
+ public:
+  Event() { check(cudaEventCreate(&e_), "cudaEventCreate"); }
+  ~Event() { cudaEventDestroy(e_); }
+  Event(const Event&) = delete;
+  Event& operator=(const Event&) = delete;
+  cudaEvent_t get() noexcept { return e_; }
+
+ private:
+  cudaEvent_t e_;
+};
+
+// Pins existing host memory for the object's lifetime, so copies from it
+// are DMA. Pinning can fail (some drivers refuse file-backed mappings);
+// that is a speed question, not a correctness one, so it downgrades to
+// "not pinned" instead of throwing, and the report says which happened.
+class HostPin {
+ public:
+  HostPin(const void* p, std::size_t bytes) {
+    const auto start = std::chrono::steady_clock::now();
+    pinned_ = cudaHostRegister(const_cast<void*>(p), bytes, cudaHostRegisterReadOnly) ==
+              cudaSuccess;
+    if (!pinned_) cudaGetLastError();  // swallow the error state
+    seconds_ = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    p_ = p;
+  }
+  ~HostPin() {
+    if (pinned_) cudaHostUnregister(const_cast<void*>(p_));
+  }
+  HostPin(const HostPin&) = delete;
+  HostPin& operator=(const HostPin&) = delete;
+
+  bool pinned() const noexcept { return pinned_; }
+  double seconds() const noexcept { return seconds_; }
+
+ private:
+  const void* p_ = nullptr;
+  bool pinned_ = false;
+  double seconds_ = 0;
 };
 
 __global__ void sweep_kernel(const Bar* bars, std::uint32_t bars_per_stock,
@@ -101,34 +139,78 @@ __global__ void sweep_kernel(const Bar* bars, std::uint32_t bars_per_stock,
 
 GpuSweepReport run_sweep_cuda(const Bar* bars, std::uint32_t stock_count,
                               std::uint32_t bars_per_stock,
-                              std::span<const StrategyParams> params) {
+                              std::span<const StrategyParams> params,
+                              std::uint32_t chunk_stocks) {
+  const auto wall_start = std::chrono::steady_clock::now();
   GpuSweepReport report{};
   report.results.resize(std::size_t{stock_count} * params.size());
   if (report.results.empty()) return report;
 
-  DeviceBuffer<Bar> d_bars(std::size_t{stock_count} * bars_per_stock);
+  const HostPin pin(bars, std::size_t{stock_count} * bars_per_stock * sizeof(Bar));
+  report.pinned = pin.pinned();
+  report.pin_s = pin.seconds();
+
   DeviceBuffer<StrategyParams> d_params(params.size());
   DeviceBuffer<SweepResult> d_out(report.results.size());
-
-  GpuTimer timer;
-  timer.begin();
-  check(cudaMemcpy(d_bars.get(), bars, d_bars.bytes(), cudaMemcpyHostToDevice), "upload bars");
   check(cudaMemcpy(d_params.get(), params.data(), d_params.bytes(), cudaMemcpyHostToDevice),
         "upload params");
-  report.upload_s = timer.end();
 
-  // 128 threads covers the whole warp-scheduling menu while letting small
-  // parameter grids still fill a block's worth of work per stock.
-  timer.begin();
-  sweep_kernel<<<stock_count, 128>>>(d_bars.get(), bars_per_stock, d_params.get(),
-                                     static_cast<std::uint32_t>(params.size()), d_out.get());
-  check(cudaGetLastError(), "sweep_kernel launch");
-  report.kernel_s = timer.end();
+  // Two bar buffers to ping-pong between the copy engine and the kernel.
+  DeviceBuffer<Bar> d_bars[2] = {
+      DeviceBuffer<Bar>(std::size_t{chunk_stocks} * bars_per_stock),
+      DeviceBuffer<Bar>(std::size_t{chunk_stocks} * bars_per_stock),
+  };
+  Stream copy_stream, exec_stream;
+  Event buffer_free[2];  // the kernel is done reading this buffer
+  Event buffer_full[2];  // the copy engine is done filling it
 
-  timer.begin();
+  const std::uint32_t chunks = (stock_count + chunk_stocks - 1) / chunk_stocks;
+  std::vector<Event> copy_t(2 * chunks), exec_t(2 * chunks);  // begin/end pairs
+
+  for (std::uint32_t k = 0; k < chunks; ++k) {
+    const int buf = int(k % 2);
+    const std::uint32_t first = k * chunk_stocks;
+    const std::uint32_t count = std::min(chunk_stocks, stock_count - first);
+
+    // Copy engine: wait until the kernel has left this buffer, refill it.
+    check(cudaStreamWaitEvent(copy_stream.get(), buffer_free[buf].get()), "wait free");
+    check(cudaEventRecord(copy_t[2 * k].get(), copy_stream.get()), "record");
+    check(cudaMemcpyAsync(d_bars[buf].get(), bars + std::size_t{first} * bars_per_stock,
+                          std::size_t{count} * bars_per_stock * sizeof(Bar),
+                          cudaMemcpyHostToDevice, copy_stream.get()),
+          "upload bars");
+    check(cudaEventRecord(copy_t[2 * k + 1].get(), copy_stream.get()), "record");
+    check(cudaEventRecord(buffer_full[buf].get(), copy_stream.get()), "record full");
+
+    // Kernel: wait until this buffer is filled, backtest its stocks.
+    check(cudaStreamWaitEvent(exec_stream.get(), buffer_full[buf].get()), "wait full");
+    check(cudaEventRecord(exec_t[2 * k].get(), exec_stream.get()), "record");
+    sweep_kernel<<<count, 128, 0, exec_stream.get()>>>(
+        d_bars[buf].get(), bars_per_stock, d_params.get(),
+        static_cast<std::uint32_t>(params.size()),
+        d_out.get() + std::size_t{first} * params.size());
+    check(cudaGetLastError(), "sweep_kernel launch");
+    check(cudaEventRecord(exec_t[2 * k + 1].get(), exec_stream.get()), "record");
+    check(cudaEventRecord(buffer_free[buf].get(), exec_stream.get()), "record free");
+  }
+  check(cudaDeviceSynchronize(), "sweep");
+
+  // The per-chunk times add up to engine-busy time; the chunks themselves
+  // overlapped, which is why total_s is less than their sum.
+  for (std::uint32_t k = 0; k < chunks; ++k) {
+    float ms = 0;
+    check(cudaEventElapsedTime(&ms, copy_t[2 * k].get(), copy_t[2 * k + 1].get()), "copy time");
+    report.upload_s += ms / 1000.0;
+    check(cudaEventElapsedTime(&ms, exec_t[2 * k].get(), exec_t[2 * k + 1].get()), "exec time");
+    report.kernel_s += ms / 1000.0;
+  }
+
+  const auto dl_start = std::chrono::steady_clock::now();
   check(cudaMemcpy(report.results.data(), d_out.get(), d_out.bytes(), cudaMemcpyDeviceToHost),
         "download results");
-  report.download_s = timer.end();
+  const auto wall_end = std::chrono::steady_clock::now();
+  report.download_s = std::chrono::duration<double>(wall_end - dl_start).count();
+  report.total_s = std::chrono::duration<double>(wall_end - wall_start).count();
   return report;
 }
 
