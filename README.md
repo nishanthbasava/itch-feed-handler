@@ -2,14 +2,15 @@
 
 [![CI](https://github.com/nishanthbasava/itch-feed-handler/actions/workflows/ci.yml/badge.svg)](https://github.com/nishanthbasava/itch-feed-handler/actions/workflows/ci.yml)
 
-A Nasdaq TotalView-ITCH 5.0 feed handler in C++20: it decodes the exchange's
-binary market-data protocol and maintains the limit order book of every
-stock, fast enough to replay a full trading day — 282 million messages —
-in about half a minute.
+A Nasdaq TotalView-ITCH 5.0 feed handler and GPU backtester in C++20: it
+decodes the exchange's binary market-data protocol, maintains the limit
+order book of every stock — replaying a full trading day of 282 million
+messages in about half a minute — and backtests 4.2 million strategy
+variants over that day in 3.5 seconds on one T4, bit-identical to the CPU.
 
-The library is header-only, under `include/itchbook/`. There is no
-framework and no dependency beyond the standard library; GoogleTest is
-fetched for the tests only.
+The library is header-only, under `include/itchbook/`; the CUDA sweep in
+`cuda/` is the one compiled piece. There is no framework and no dependency
+beyond the standard library; GoogleTest is fetched for the tests only.
 
 ## What it does
 
@@ -32,6 +33,11 @@ UDP packets ─── moldudp64 ────┘                │
 | `book_builder.hpp` | applies events to the market, counts what could not be applied |
 | `directory.hpp` | locate code ↔ ticker, from the day's stock directory |
 | `bbo_tap.hpp` | calls a listener whenever a stock's best bid or offer changes |
+| `bars.hpp` | samples each stock's BBO into fixed-interval bars |
+| `bars_file.hpp` | the bar file: a day of sampled books, mmap-able, stock-major |
+| `strategy.hpp` | EMA mean reversion, one `__host__ __device__` step per bar |
+| `sweep.hpp` | every (stock, parameter set) backtest, on a thread pool |
+| `cuda/sweep_cuda.cu` | the same sweep on a GPU, one thread per backtest |
 
 ## Build and test
 
@@ -44,9 +50,11 @@ cmake --workflow --preset tsan      # ThreadSanitizer
 ```
 
 Each workflow configures, builds, and runs the test suite. CI runs all
-three on Linux GCC, the debug preset on Apple Clang, and a libFuzzer burst
+three on Linux GCC, the debug preset on Apple Clang, a libFuzzer burst
 over the parser on Linux Clang (`fuzz/feed_fuzzer.cpp` — the target exists
-wherever the libFuzzer runtime does).
+wherever the libFuzzer runtime does), and a compile-only build of the CUDA
+backtester. Like the fuzzer, the CUDA targets appear wherever their
+toolchain does and are skipped without comment elsewhere.
 
 ## Replaying a day
 
@@ -111,3 +119,65 @@ The two container passes are `order_map.hpp` and the `Levels` comment in
 `order_book.hpp`; each explains what it replaced and why the shape of the
 workload made the replacement win. The measurement includes the kernel
 paging the 8.1 GB file in.
+
+## Backtesting on the GPU
+
+A single backtest — one stock's day under one parameter set — is a
+sequential state machine; no GPU can help it. What a GPU is genuinely for
+is that research runs *sweeps*: here, 8,841 stocks × 470 parameter sets =
+4,155,270 independent backtests, each its own GPU thread.
+
+```
+bar file ──┬── backtest      every (stock, parameters) pair on a thread pool
+           └── backtest_gpu  the same sweep, one CUDA thread per pair
+```
+
+The pipeline: `itch_bars` replays a capture through the book and samples
+every stock's BBO each second into a 3.1 GB memory-mapped bar file (the
+slow part happens once). The strategy is mean reversion against an EMA —
+chosen for its shape as much as its economics: state is 32 bytes (an EMA
+needs one number where a windowed mean needs a window), so a backtest
+lives in registers; arithmetic is all integer, so CPU and GPU results can
+be compared *bit for bit* instead of "close enough"; and fills cross the
+real spread from the real book, the cost toy backtests forget. One
+`strategy_step` function, marked `__host__ __device__`, is the single
+definition both backtesters run.
+
+The kernel's shape follows the data: one block per stock, threads striding
+the parameter sets. Every thread of a warp reads the *same* bar at the
+same time step, which the hardware turns into one broadcast load — that
+access pattern is why the bar file is stock-major with whole 16-byte bars,
+not per-field columns.
+
+Measured on a Modal T4 (`gpu/modal_run.py`), full day, full grid:
+
+| where | time | strategy-bars/s |
+|---|---|---|
+| laptop CPU (Apple silicon), 1 thread | 296.0 s | 328 M |
+| laptop CPU, all cores | 39.6 s | 2,456 M |
+| T4 host's CPU, all cores | 85.3 s | 1,139 M |
+| T4, kernel | 2.8 s | 34,491 M |
+| **T4, end to end** | **3.5 s** | **27,571 M** |
+
+All 4,155,270 results are bit-identical to the CPU's
+(`backtest_gpu --check` verifies every one; the same differential runs as
+a unit test wherever a GPU is present).
+
+The optimization story is in the measurements, not the folklore. The v1
+kernel already served bars above DRAM-equivalent rates — the warp
+broadcast working — so the planned shared-memory staging would have been
+decoration, and was dropped. The actual bottleneck was the PCIe bus: a
+4.6 s upload in front of a 2.9 s kernel. The fix was overlap: the day
+ping-pongs through two device buffers, the copy engine filling chunk k+1
+while the kernel backtests chunk k, taking end-to-end from 7.5 s to 3.5 s
+— the larger of the two times instead of their sum. Pinning the bars for
+DMA is attempted too, but the driver refused the file-backed pages on the
+T4 box, so the win is the overlap, and the tool reports which you got.
+
+To reproduce: `pip install modal`, then
+
+```sh
+modal volume create itch-data
+modal volume put itch-data data/07302019.bars /07302019.bars
+modal run gpu/modal_run.py --check
+```
